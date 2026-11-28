@@ -67,7 +67,7 @@ export const PlaygroundEditor = ({
           }
 
           // Only provide suggestion if we have one
-          if (!suggestion || !suggestionPosition) {
+          if (!suggestion || !suggestionPosition || suggestion.includes("AI suggestion unavailable")) {
             console.log("No suggestion or position available")
             return { items: [] }
           }
@@ -171,6 +171,11 @@ export const PlaygroundEditor = ({
     const editor = editorRef.current
     const monaco = monacoRef.current
     const currentSuggestion = currentSuggestionRef.current
+
+    if (currentSuggestion.text.includes("AI suggestion unavailable")) {
+      clearCurrentSuggestion()
+      return false
+    }
 
     try {
       // Clean the suggestion text (remove \r characters)

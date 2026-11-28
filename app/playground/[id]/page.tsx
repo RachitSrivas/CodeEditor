@@ -536,9 +536,10 @@ const MainPlaygroundPage: React.FC = () => {
                         onRejectSuggestion={(editor) =>
                           aiSuggestions.rejectSuggestion(editor)
                         }
-                        onTriggerSuggestion={(type, editor) =>
-                          aiSuggestions.fetchSuggestion(type, editor)
-                        }
+                        onTriggerSuggestion={(type, editor) => {
+                          const fileName = activeFile ? `${activeFile.filename}.${activeFile.fileExtension}` : undefined;
+                          aiSuggestions.fetchSuggestion(type, editor, fileName);
+                        }}
                       />
                     </ResizablePanel>
 

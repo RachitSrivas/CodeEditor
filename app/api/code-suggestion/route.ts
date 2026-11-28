@@ -37,11 +37,11 @@ export async function POST(request: NextRequest) {
     // Build AI prompt
     const prompt = buildPrompt(context, suggestionType)
 
-    // Call AI service (replace with your AI service)
+    // Call AI service (supports Groq, Gemini, OpenAI, or local Ollama)
     const suggestion = await generateSuggestion(prompt)
 
     return NextResponse.json({
-      suggestion,
+      suggestion: suggestion || null,
       context,
       metadata: {
         language: context.language,
@@ -99,75 +99,197 @@ function analyzeCodeContext(content: string, line: number, column: number, fileN
  * Build AI prompt based on context
  */
 function buildPrompt(context: CodeContext, suggestionType: string): string {
-  return `You are an expert code completion assistant. Generate a ${suggestionType} suggestion.
+  return `You are an expert code completion engine for ${context.language}.
+Generate inline code completion for the cursor position marked by |CURSOR|.
 
+File Context:
 Language: ${context.language}
 Framework: ${context.framework}
 
-Context:
+Code before cursor:
 ${context.beforeContext}
 ${context.currentLine.substring(0, context.cursorPosition.column)}|CURSOR|${context.currentLine.substring(context.cursorPosition.column)}
+Code after cursor:
 ${context.afterContext}
 
-Analysis:
-- In Function: ${context.isInFunction}
-- In Class: ${context.isInClass}
-- After Comment: ${context.isAfterComment}
-- Incomplete Patterns: ${context.incompletePatterns.join(", ") || "None"}
-
-Instructions:
-1. Provide only the code that should be inserted at the cursor
-2. Maintain proper indentation and style
-3. Follow ${context.language} best practices
-4. Make the suggestion contextually appropriate
-
-Generate suggestion:`
+CRITICAL RULES:
+1. Return ONLY the exact code characters to insert right at |CURSOR|.
+2. Do NOT repeat code that already appears before or after |CURSOR|.
+3. Do NOT include markdown code blocks (no \`\`\`).
+4. Do NOT include explanations, greetings, or conversational text.
+5. If no completion makes sense, return nothing.`
 }
 
 /**
- * Generate suggestion using AI service
+ * Clean raw AI response for inline insertion
  */
-async function generateSuggestion(prompt: string): Promise<string> {
+function cleanCode(raw: string): string {
+  let cleaned = raw.trim()
+
+  // Remove markdown code fences if wrapped in ```lang ... ```
+  if (cleaned.includes("```")) {
+    const match = cleaned.match(/```(?:[a-zA-Z0-9_\-+]*\n)?([\s\S]*?)```/)
+    cleaned = match ? match[1].trim() : cleaned.replace(/```/g, "").trim()
+  }
+
+  // Remove cursor marker tokens if any
+  cleaned = cleaned.replace(/\|CURSOR\|/g, "").trim()
+
+  return cleaned
+}
+
+/**
+ * Generate suggestion using multi-provider AI service
+ * Priority: Groq -> Gemini -> OpenAI -> Local Ollama
+ */
+async function generateSuggestion(prompt: string): Promise<string | null> {
+  const systemPrompt =
+    "You are an expert inline code completion assistant. Output ONLY the raw code snippet to be inserted at the cursor. Do NOT wrap in markdown fences (```). Do NOT include explanations."
+
+  // 1. Try Groq (Ultra-fast, generous free tier, ideal for code completion)
+  if (process.env.GROQ_API_KEY) {
+    try {
+      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "llama-3.3-70b-versatile",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.2,
+          max_tokens: 250,
+        }),
+        signal: AbortSignal.timeout(6000),
+      })
+
+      if (response.ok) {
+        const data = await response.json()
+        const text = data.choices?.[0]?.message?.content
+        if (text) {
+          const cleaned = cleanCode(text)
+          if (cleaned) return cleaned
+        }
+      } else {
+        console.warn("Groq API returned error status:", response.status)
+      }
+    } catch (error) {
+      console.error("Groq suggestion error:", error)
+    }
+  }
+
+  // 2. Try Google Gemini (Free tier available via Google AI Studio)
+  const geminiApiKey = process.env.GEMINI_API_KEY || process.env.GEMINI_APIKEY || process.env.geminiapikey
+  if (geminiApiKey) {
+    try {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiApiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [{ text: `${systemPrompt}\n\nTask:\n${prompt}` }],
+              },
+            ],
+            generationConfig: {
+              temperature: 0.2,
+              maxOutputTokens: 250,
+            },
+          }),
+          signal: AbortSignal.timeout(8000),
+        }
+      )
+
+      if (response.ok) {
+        const data = await response.json()
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text
+        if (text) {
+          const cleaned = cleanCode(text)
+          if (cleaned) return cleaned
+        }
+      } else {
+        const errorText = await response.text().catch(() => "")
+        console.warn("Gemini API returned error status:", response.status, errorText)
+      }
+    } catch (error) {
+      console.error("Gemini suggestion error:", error)
+    }
+  }
+
+  // 3. Try OpenAI
+  if (process.env.OPENAI_API_KEY) {
+    try {
+      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini",
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.2,
+          max_tokens: 250,
+        }),
+        signal: AbortSignal.timeout(6000),
+      })
+
+      if (response.ok) {
+        const data = await response.json()
+        const text = data.choices?.[0]?.message?.content
+        if (text) {
+          const cleaned = cleanCode(text)
+          if (cleaned) return cleaned
+        }
+      } else {
+        console.warn("OpenAI API returned error status:", response.status)
+      }
+    } catch (error) {
+      console.error("OpenAI suggestion error:", error)
+    }
+  }
+
+  // 4. Try Local Ollama (Local development fallback)
   try {
-    // Replace this with your actual AI service call
-    const response = await fetch("http://localhost:11434/api/generate", {
+    const ollamaUrl = process.env.OLLAMA_URL || "http://localhost:11434"
+    const response = await fetch(`${ollamaUrl}/api/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         model: "codellama:latest",
-        prompt,
+        prompt: `${systemPrompt}\n\n${prompt}`,
         stream: false,
         options: {
-          temperature: 0.7,
-          max_tokens: 300,
+          temperature: 0.3,
+          max_tokens: 250,
         },
       }),
+      signal: AbortSignal.timeout(2500),
     })
 
-    if (!response.ok) {
-      throw new Error(`AI service error: ${response.statusText}`)
+    if (response.ok) {
+      const data = await response.json()
+      if (data.response) {
+        const cleaned = cleanCode(data.response)
+        if (cleaned) return cleaned
+      }
     }
-
-    const data = await response.json()
-    let suggestion = data.response
-
-    // Clean up the suggestion
-    if (suggestion.includes("```")) {
-      const codeMatch = suggestion.match(/```[\w]*\n?([\s\S]*?)```/)
-      suggestion = codeMatch ? codeMatch[1].trim() : suggestion
-    }
-
-    // Remove cursor markers if present
-    suggestion = suggestion.replace(/\|CURSOR\|/g, "").trim()
-
-    return suggestion
   } catch (error) {
-    console.error("AI generation error:", error)
-    return "// AI suggestion unavailable"
+    // Ollama is offline or not installed; silent fallback
   }
+
+  // If all services are offline or not configured, return null (never return error text as code)
+  return null
 }
-
-
 
 // Helper functions for code analysis
 function detectLanguage(content: string, fileName?: string): string {
@@ -183,11 +305,29 @@ function detectLanguage(content: string, fileName?: string): string {
       go: "Go",
       rs: "Rust",
       php: "PHP",
+      cpp: "C++",
+      cc: "C++",
+      cxx: "C++",
+      hpp: "C++",
+      h: "C/C++",
+      c: "C",
+      cs: "C#",
+      html: "HTML",
+      css: "CSS",
+      json: "JSON",
+      sql: "SQL",
+      rb: "Ruby",
+      swift: "Swift",
+      kt: "Kotlin",
+      sh: "Bash",
+      bash: "Bash",
     }
     if (ext && extMap[ext]) return extMap[ext]
   }
 
   // Content-based detection
+  if (content.includes("#include <") || content.includes("using namespace std")) return "C++"
+  if (content.includes("public static void main") || content.includes("System.out.println")) return "Java"
   if (content.includes("interface ") || content.includes(": string")) return "TypeScript"
   if (content.includes("def ") || content.includes("import ")) return "Python"
   if (content.includes("func ") || content.includes("package ")) return "Go"

@@ -8,7 +8,7 @@ import { NextRequest } from "next/server";
 // Helper function to ensure valid JSON
 function validateJsonStructure(data: unknown): boolean {
   try {
-    JSON.parse(JSON.stringify(data)); // Ensures it's serializable
+    JSON.parse(JSON.stringify(data)); 
     return true;
   } catch (error) {
     console.error("Invalid JSON structure:", error);

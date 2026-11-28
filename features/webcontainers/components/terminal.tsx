@@ -22,7 +22,6 @@ interface TerminalProps {
 }
 
 
-// Define the methods that will be exposed through the ref
 export interface TerminalRef {
   writeToTerminal: (data: string) => void;
   clearTerminal: () => void;

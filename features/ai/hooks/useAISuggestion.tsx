@@ -10,7 +10,7 @@ interface AISuggestionsState {
 
 interface UseAISuggestionsReturn extends AISuggestionsState {
   toggleEnabled: () => void;
-  fetchSuggestion: (type: string, editor: any) => Promise<void>;
+  fetchSuggestion: (type: string, editor: any, explicitFileName?: string) => Promise<void>;
   acceptSuggestion: (editor: any, monaco: any) => void;
   rejectSuggestion: (editor: any) => void;
   clearSuggestion: (editor: any) => void;
@@ -36,7 +36,7 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
     setState((prev) => ({ ...prev, isEnabled: !prev.isEnabled }));
   }, []);
 
-  const fetchSuggestion = useCallback(async (type: string, editor: any) => {
+  const fetchSuggestion = useCallback(async (type: string, editor: any, explicitFileName?: string) => {
     console.log("Fetching AI suggestion...");
     console.log("AI Suggestions Enabled:", state.isEnabled);
     console.log("Editor Instance Available:", !!editor);
@@ -67,11 +67,23 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
       // Perform the async operation
       (async () => {
         try {
+          let resolvedFileName = explicitFileName;
+          if (!resolvedFileName) {
+            try {
+              const uriPath = model.uri?.path || "";
+              const name = uriPath.split("/").pop();
+              if (name && !name.startsWith("model")) {
+                resolvedFileName = name;
+              }
+            } catch {}
+          }
+
           const payload = {
             fileContent: model.getValue(),
             cursorLine: cursorPosition.lineNumber - 1,
             cursorColumn: cursorPosition.column - 1,
             suggestionType: type,
+            fileName: resolvedFileName,
           };
           console.log("Request payload:", payload);
 
@@ -88,53 +100,44 @@ export const useAISuggestions = (): UseAISuggestionsReturn => {
           const data = await response.json();
           console.log("API response:", data);
 
-          if (data.suggestion) {
+          if (data.suggestion && typeof data.suggestion === "string") {
             const suggestionText = data.suggestion.trim();
-            setState((prev) => ({
-              ...prev,
-              suggestion: suggestionText,
-              position: {
-                line: cursorPosition.lineNumber,
-                column: cursorPosition.column,
-              },
-              isLoading: false,
-            }));
-          } else {
-            console.warn("No suggestion received from API.");
-            setState((prev) => ({ ...prev, isLoading: false }));
+            // Validate: ignore error messages or empty strings
+            if (suggestionText.length > 0 && !suggestionText.includes("AI suggestion unavailable")) {
+              setState((prev) => ({
+                ...prev,
+                suggestion: suggestionText,
+                position: {
+                  line: cursorPosition.lineNumber,
+                  column: cursorPosition.column,
+                },
+                isLoading: false,
+              }));
+              return;
+            }
           }
+
+          // No valid suggestion available
+          setState((prev) => ({ ...prev, suggestion: null, position: null, isLoading: false }));
         } catch (error) {
           console.error("Error fetching code suggestion:", error);
-          setState((prev) => ({ ...prev, isLoading: false }));
+          setState((prev) => ({ ...prev, suggestion: null, position: null, isLoading: false }));
         }
       })();
 
       return newState;
     });
-  }, []); // Remove state.isEnabled from dependencies to prevent stale closures
+  }, []);
 
   const acceptSuggestion = useCallback((editor: any, monaco: any) => {
     const currentState = stateRef.current;
-    if (!currentState.suggestion || !currentState.position || !editor || !monaco) {
-      return;
-    }
 
-    const { line, column } = currentState.position;
-    const sanitizedSuggestion = currentState.suggestion.replace(/^\d+:\s*/gm, "");
-
-    editor.executeEdits("", [
-      {
-        range: new monaco.Range(line, column, line, column),
-        text: sanitizedSuggestion,
-        forceMoveMarkers: true,
-      },
-    ]);
-
-    // Clear decorations
+    // Clear decorations if present
     if (editor && currentState.decoration.length > 0) {
       editor.deltaDecorations(currentState.decoration, []);
     }
 
+    // Reset suggestion state (text insertion is safely handled by playground-editor.tsx)
     setState((prev) => ({
       ...prev,
       suggestion: null,
